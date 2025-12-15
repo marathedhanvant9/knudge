@@ -1,7 +1,7 @@
 import { motion, useMotionValue, useTransform, PanInfo } from 'framer-motion';
 import { useState } from 'react';
 import { Check, X, Calendar, RefreshCw } from 'lucide-react';
-import { ActionCard } from '@/data/mockData';
+import { ActionCard } from '@/types';
 import { Avatar } from './Avatar';
 import { PlatformBadge, getPlatformCardStyles } from './PlatformBadge';
 import { cn } from '@/lib/utils';
@@ -9,7 +9,7 @@ import { Button } from './ui/button';
 
 interface SwipeableCardProps {
   card: ActionCard;
-  onSwipeRight: () => void;
+  onSwipeRight: (draft?: string) => void;
   onSwipeLeft: () => void;
   isTop: boolean;
   stackIndex: number;
@@ -31,7 +31,7 @@ export function SwipeableCard({ card, onSwipeRight, onSwipeLeft, isTop, stackInd
   const handleDragEnd = (_: any, info: PanInfo) => {
     const threshold = 80;
     if (info.offset.x > threshold) {
-      onSwipeRight();
+      onSwipeRight(draft);
     } else if (info.offset.x < -threshold) {
       onSwipeLeft();
     }
@@ -127,14 +127,13 @@ export function SwipeableCard({ card, onSwipeRight, onSwipeLeft, isTop, stackInd
           <div className="flex items-start justify-between">
             <div className="flex items-center gap-3">
               <Avatar
-                initials={card.contact.avatar}
+                initials={card.contact.avatar || card.contact.name.substring(0, 2)}
                 size="lg"
-                isVIP={card.contact.isVIP}
               />
               <div className="min-w-0 flex-1">
                 <h3 className="font-semibold text-foreground text-lg truncate">{card.contact.name}</h3>
                 <p className="text-sm text-muted-foreground truncate">
-                  {card.contact.title} {card.contact.company && `at ${card.contact.company}`}
+                  {card.contact.email || card.contact.phone || 'Contact'}
                 </p>
               </div>
             </div>

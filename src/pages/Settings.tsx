@@ -1,19 +1,23 @@
-
 import { motion, AnimatePresence } from 'framer-motion';
 import { useState, useRef, useEffect } from 'react';
 import { User, Users, Sparkles, Bell, Crown, LogOut, ChevronRight, Plus, Edit2, X, Phone, Mail, Linkedin as LinkedinIcon, MessageCircle, Send } from 'lucide-react';
 import { Switch } from '@/components/ui/switch';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
+import { authApi, UserResponse } from '@/api/auth';
+import { contactsApi, Circle, Contact, CreateContactRequest } from '@/api/contacts';
+import { useAuthStore } from '@/stores/authStore';
+import { toast } from 'sonner';
 
 type ChannelType = 'whatsapp' | 'linkedin' | 'email' | 'calls' | 'telegram';
 
-interface Circle {
-  name: string;
+// Helper to determine channels from circle frequency/name (since backend Circle doesn't have channels/outreachAgenda yet)
+// We will use local state or defaults for now until backend supports it fully
+interface CircleWithUI extends Circle {
   channels: ChannelType[];
-  frequency: string;
-  contacts: number;
+  contacts: number; // For display count
   outreachAgenda: string;
+  contact_ids?: string[]; // IDs of members
 }
 
 const channelOptions: { id: ChannelType; label: string; color: string; icon: React.ReactNode }[] = [
@@ -24,52 +28,89 @@ const channelOptions: { id: ChannelType; label: string; color: string; icon: Rea
   { id: 'telegram', label: 'Telegram', color: '#26A5E4', icon: <Send className="h-4 w-4" /> },
 ];
 
-interface UserProfile {
-  firstName: string;
-  lastName: string;
-  email: string;
-  phone: string;
-  linkedinUrl: string;
-  personalProfile: string;
-}
-
-const initialCircles: Circle[] = [
-  { name: 'VIP Investors', channels: ['whatsapp', 'email', 'linkedin'], frequency: 'Every 2 weeks', contacts: 12, outreachAgenda: 'Discuss investment opportunities and share portfolio updates' },
-  { name: 'Team', channels: ['whatsapp', 'calls'], frequency: 'Weekly', contacts: 8, outreachAgenda: 'Weekly sync, project updates, and team coordination' },
-  { name: 'Friends', channels: ['whatsapp', 'telegram'], frequency: 'Monthly', contacts: 24, outreachAgenda: 'Catch up, share life updates, plan meetups' },
-];
-
 const frequencyOptions = ['Daily', 'Weekly', 'Every 2 weeks', 'Monthly', 'Quarterly'];
 
 export default function Settings() {
+  const { logout } = useAuthStore();
   const [tone, setTone] = useState('professional');
   const [messageLength, setMessageLength] = useState(1);
   const [birthdayReminders, setBirthdayReminders] = useState(true);
   const [socialMonitoring, setSocialMonitoring] = useState(true);
   const [pushNotifications, setPushNotifications] = useState(true);
   
-  const [circles, setCircles] = useState<Circle[]>(initialCircles);
+  const [circles, setCircles] = useState<CircleWithUI[]>([]);
+  const [allContacts, setAllContacts] = useState<Contact[]>([]);
   const [showCircleForm, setShowCircleForm] = useState(false);
-  const [editingCircle, setEditingCircle] = useState<Circle | null>(null);
-  const [circleForm, setCircleForm] = useState<Circle>({ name: '', channels: [], frequency: 'Weekly', contacts: 0, outreachAgenda: '' });
+  const [editingCircle, setEditingCircle] = useState<CircleWithUI | null>(null);
+
+  // Adjusted form state
+  const [circleForm, setCircleForm] = useState<{ name: string; frequency: string; channels: ChannelType[]; outreachAgenda: string; contact_ids: string[] }>({
+    name: '', frequency: 'Weekly', channels: [], outreachAgenda: '', contact_ids: []
+  });
+
+  // New Contact Inline Form
+  const [showNewContactForm, setShowNewContactForm] = useState(false);
+  const [newContactForm, setNewContactForm] = useState({ name: '', email: '', phone: '' });
   
   const [showProfileForm, setShowProfileForm] = useState(false);
-  const [userProfile, setUserProfile] = useState<UserProfile>({
-    firstName: 'Alex',
-    lastName: 'Johnson',
-    email: 'alex@knudge.io',
-    phone: '+1 (555) 123-4567',
-    linkedinUrl: 'linkedin.com/in/alexjohnson',
-    personalProfile: 'Entrepreneur, AI enthusiast, investor in SaaS startups',
+  const [userProfile, setUserProfile] = useState<UserResponse | null>(null);
+  const [profileForm, setProfileForm] = useState<UserResponse>({
+    id: '', username: '', email: '' 
   });
-  const [profileForm, setProfileForm] = useState<UserProfile>(userProfile);
+
+  useEffect(() => {
+    loadData();
+  }, []);
+
+  const loadData = async () => {
+    try {
+      const [userData, circlesData, contactsData] = await Promise.all([
+        authApi.getMe(),
+        contactsApi.getCircles(),
+        contactsApi.getContacts()
+      ]);
+      setUserProfile(userData);
+      setAllContacts(contactsData);
+
+      // Enhance circles
+      // Ideally we should know which contacts are in which circle to populate contact_ids and counts
+      // Since backend doesn't return contact_ids in getCircles yet (we only implemented getting filtered contacts),
+      // we need to either fetch members for each circle or infer from all contacts list which has mappings.
+      // But now we moved to Many-to-Many so contactsData might not show circle_id directly?
+      // Wait, getContacts endpoint logic was: query = query.join(CircleContactLink).filter(...)
+      // So 'getContacts()' fetches ALL, but doesn't tell us which circles they are in unless we include it in response or fetch per circle.
+      // Current Contact response doesn't have 'circle_ids' list.
+      // Strategy: For this MVP, let's assume we fetch members when editing or improving the getCircles response is better.
+      // Or: we can iterate circles and fetch members. 
+      // Optimization: Update 'getContacts' to return 'circle_ids' for each contact or just let the user re-select for now if data is missing.
+      // User asked for "implement it" -> We really should populate this. 
+      // Let's rely on circle.contacts count being correct if backend implemented it (it didn't).
+
+      const enhancedCircles: CircleWithUI[] = await Promise.all(circlesData.map(async (c) => {
+        // Fetch contacts for this circle to get count and IDs
+        // This is N+1 but okay for limited circles
+        const members = await contactsApi.getContacts(c.id as any); // Type cast until updated
+        return {
+          ...c,
+          channels: ['whatsapp'],
+          contacts: members.length,
+          contact_ids: members.map(m => m.id),
+          outreachAgenda: ''
+        };
+      }));
+      setCircles(enhancedCircles);
+    } catch (error) {
+      console.error("Failed to load settings data", error);
+      toast.error("Failed to load data");
+    }
+  };
 
   const tones = ['Casual', 'Professional', 'Friendly'];
   const lengths = ['Short', 'Medium', 'Long'];
 
   const handleAddCircle = () => {
     setEditingCircle(null);
-    setCircleForm({ name: '', channels: [], frequency: 'Weekly', contacts: 0, outreachAgenda: '' });
+    setCircleForm({ name: '', channels: [], frequency: 'Weekly', contacts: 0, outreachAgenda: '', contact_ids: [] });
     setShowCircleForm(true);
   };
 
@@ -82,42 +123,134 @@ export default function Settings() {
     }));
   };
 
-  const handleEditCircle = (circle: Circle) => {
+  const toggleContact = (contactId: string) => {
+    setCircleForm(prev => ({
+      ...prev,
+      contact_ids: prev.contact_ids.includes(contactId)
+        ? prev.contact_ids.filter(id => id !== contactId)
+        : [...prev.contact_ids, contactId]
+    }));
+  };
+
+  const handleCreateNewContact = async () => {
+    if (!newContactForm.name) return;
+    try {
+      const newContact = await contactsApi.createContact({
+        name: newContactForm.name,
+        email: newContactForm.email || undefined,
+        phone: newContactForm.phone || undefined
+      });
+      setAllContacts(prev => [...prev, newContact]);
+      // Auto-select
+      toggleContact(newContact.id);
+
+      setNewContactForm({ name: '', email: '', phone: '' });
+      setShowNewContactForm(false);
+      toast.success("Contact created");
+    } catch (e) {
+      toast.error("Failed to create contact");
+    }
+  };
+
+  const handleEditCircle = (circle: CircleWithUI) => {
     setEditingCircle(circle);
-    setCircleForm(circle);
+    setCircleForm({
+      name: circle.name,
+      frequency: circle.frequency,
+      channels: circle.channels,
+      outreachAgenda: circle.outreachAgenda,
+      contact_ids: circle.contact_ids || []
+    });
     setShowCircleForm(true);
   };
 
-  const handleSaveCircle = () => {
+  const handleSaveCircle = async () => {
     if (!circleForm.name || !circleForm.outreachAgenda || circleForm.channels.length === 0) return;
     
-    if (editingCircle) {
-      setCircles((prev) => 
-        prev.map((c) => c.name === editingCircle.name ? circleForm : c)
-      );
-    } else {
-      setCircles((prev) => [...prev, circleForm]);
+      try {
+      if (editingCircle) {
+        const updated = await contactsApi.updateCircle(editingCircle.id, {
+          name: circleForm.name,
+          frequency: circleForm.frequency,
+          contact_ids: circleForm.contact_ids
+        });
+        // Merge with local UI state (channels, etc.)
+        const merged: CircleWithUI = {
+          ...editingCircle,
+          ...updated,
+          channels: circleForm.channels,
+          outreachAgenda: circleForm.outreachAgenda,
+          contact_ids: circleForm.contact_ids,
+          contacts: circleForm.contact_ids.length
+        };
+
+        setCircles((prev) => 
+          prev.map((c) => c.id === editingCircle.id ? merged : c)
+        );
+        toast.success("Circle updated");
+      } else {
+        const created = await contactsApi.createCircle({
+          name: circleForm.name,
+          frequency: circleForm.frequency,
+          contact_ids: circleForm.contact_ids
+        });
+        // Enhance with local UI state
+        const enhanced: CircleWithUI = {
+          ...created,
+          contacts: circleForm.contact_ids.length,
+          contact_ids: circleForm.contact_ids,
+          channels: circleForm.channels,
+          outreachAgenda: circleForm.outreachAgenda
+        };
+        setCircles((prev) => [...prev, enhanced]);
+        toast.success("Circle created");
+      }
+      setShowCircleForm(false);
+      setEditingCircle(null);
+    } catch (error) {
+      console.error("Failed to save circle", error);
+      toast.error("Failed to save circle");
     }
-    setShowCircleForm(false);
-    setEditingCircle(null);
   };
 
-  const handleDeleteCircle = () => {
+  const handleDeleteCircle = async () => {
     if (editingCircle) {
-      setCircles((prev) => prev.filter((c) => c.name !== editingCircle.name));
+      try {
+        await contactsApi.deleteCircle(editingCircle.id);
+        setCircles((prev) => prev.filter((c) => c.id !== editingCircle.id));
+        toast.success("Circle deleted");
+      } catch (error) {
+        console.error("Failed to delete circle", error);
+        toast.error("Failed to delete circle");
+      }
     }
     setShowCircleForm(false);
     setEditingCircle(null);
   };
 
   const handleEditProfile = () => {
-    setProfileForm(userProfile);
-    setShowProfileForm(true);
+    if (userProfile) {
+      setProfileForm(userProfile);
+      setShowProfileForm(true);
+    }
   };
 
-  const handleSaveProfile = () => {
-    setUserProfile(profileForm);
-    setShowProfileForm(false);
+  const handleSaveProfile = async () => {
+    try {
+      const updated = await authApi.updateMe({
+        first_name: profileForm.first_name,
+        last_name: profileForm.last_name,
+        phone: profileForm.phone,
+        linkedin_url: profileForm.linkedin_url,
+        personal_profile: profileForm.personal_profile
+      });
+      setUserProfile(updated);
+      setShowProfileForm(false);
+        toast.success("Profile updated");
+      } catch (error) {
+        console.error("Failed to update profile", error);
+        toast.error("Failed to update profile");
+      }
   };
 
   return (
@@ -143,8 +276,10 @@ export default function Settings() {
                 <User className="h-6 w-6 text-primary-foreground" />
               </div>
               <div className="flex-1">
-                <h3 className="font-semibold text-foreground">{userProfile.firstName} {userProfile.lastName}</h3>
-                <p className="text-sm text-muted-foreground">{userProfile.email}</p>
+                <h3 className="font-semibold text-foreground">
+                  {userProfile ? `${userProfile.first_name || ''} ${userProfile.last_name || ''}` : 'User'}
+                </h3>
+                <p className="text-sm text-muted-foreground">{userProfile?.email}</p>
               </div>
               <button 
                 onClick={handleEditProfile}
@@ -155,7 +290,7 @@ export default function Settings() {
             </div>
             <div className="border-t border-border p-4">
               <label className="text-xs font-medium text-muted-foreground uppercase tracking-wider">Persona Profile</label>
-              <p className="text-sm text-foreground mt-1">{userProfile.personalProfile}</p>
+              <p className="text-sm text-foreground mt-1">{userProfile?.personal_profile || 'No profile description yet.'}</p>
             </div>
           </div>
         </motion.section>
@@ -179,7 +314,7 @@ export default function Settings() {
           <div className="bg-card rounded-2xl border border-border divide-y divide-border">
             {circles.map((circle) => (
               <button 
-                key={circle.name} 
+                key={circle.id} 
                 onClick={() => handleEditCircle(circle)}
                 className="w-full p-4 flex items-center justify-between text-left hover:bg-muted/30 transition-colors"
               >
@@ -308,7 +443,9 @@ export default function Settings() {
               </div>
               <span className="px-3 py-1 rounded-full bg-warning/10 text-warning text-xs font-medium">Active</span>
             </div>
-            <button className="w-full p-4 flex items-center gap-3 text-destructive border-t border-border hover:bg-destructive/5 transition-colors">
+            <button
+              onClick={logout}
+              className="w-full p-4 flex items-center gap-3 text-destructive border-t border-border hover:bg-destructive/5 transition-colors">
               <LogOut className="h-5 w-5" />
               <span className="font-medium">Log Out</span>
             </button>
@@ -423,6 +560,85 @@ export default function Settings() {
                   </div>
                 </div>
 
+                {/* Member Selection */}
+                <div>
+                  <div className="flex items-center justify-between mb-2">
+                    <label className="text-sm font-medium text-foreground">
+                      Members <span className="text-muted-foreground">({circleForm.contact_ids.length})</span>
+                    </label>
+                    <button
+                      onClick={() => setShowNewContactForm(!showNewContactForm)}
+                      className="text-xs text-primary font-medium flex items-center gap-1"
+                    >
+                      <Plus className="h-3 w-3" /> New Contact
+                    </button>
+                  </div>
+
+                  {/* Inline New Contact Form */}
+                  <AnimatePresence>
+                    {showNewContactForm && (
+                      <motion.div
+                        initial={{ height: 0, opacity: 0 }}
+                        animate={{ height: "auto", opacity: 1 }}
+                        exit={{ height: 0, opacity: 0 }}
+                        className="overflow-hidden bg-muted/30 rounded-xl mb-3 border border-primary/20"
+                      >
+                        <div className="p-3 space-y-2">
+                          <input
+                            placeholder="Name"
+                            value={newContactForm.name}
+                            onChange={e => setNewContactForm(p => ({ ...p, name: e.target.value }))}
+                            className="w-full h-9 px-3 rounded-lg text-sm bg-background border border-border"
+                          />
+                          <div className="flex gap-2">
+                            <input
+                              placeholder="Email (Optional)"
+                              value={newContactForm.email}
+                              onChange={e => setNewContactForm(p => ({ ...p, email: e.target.value }))}
+                              className="flex-1 h-9 px-3 rounded-lg text-sm bg-background border border-border"
+                            />
+                            <input
+                              placeholder="Phone (Optional)"
+                              value={newContactForm.phone}
+                              onChange={e => setNewContactForm(p => ({ ...p, phone: e.target.value }))}
+                              className="flex-1 h-9 px-3 rounded-lg text-sm bg-background border border-border"
+                            />
+                          </div>
+                          <div className="flex justify-end gap-2">
+                            <button onClick={() => setShowNewContactForm(false)} className="text-xs px-2 py-1">Cancel</button>
+                            <button onClick={handleCreateNewContact} className="text-xs px-3 py-1 bg-primary text-primary-foreground rounded-lg">Add Contact</button>
+                          </div>
+                        </div>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+
+                  <div className="max-h-48 overflow-y-auto border border-border rounded-xl bg-card divide-y divide-border">
+                    {allContacts.length === 0 ? (
+                      <div className="p-4 text-center text-sm text-muted-foreground">No contacts yet.</div>
+                    ) : (
+                      allContacts.map(contact => (
+                        <button
+                          key={contact.id}
+                          onClick={() => toggleContact(contact.id)}
+                          className="w-full flex items-center gap-3 p-3 hover:bg-muted/50 transition-colors"
+                        >
+                          <div className={cn(
+                            "h-5 w-5 rounded-md border flex items-center justify-center transition-colors",
+                            circleForm.contact_ids.includes(contact.id) ? "bg-primary border-primary" : "border-muted-foreground/30"
+                          )}>
+                            {circleForm.contact_ids.includes(contact.id) && <Plus className="h-3 w-3 text-primary-foreground" />}
+                          </div>
+                          <div className="text-left">
+                            <div className="text-sm font-medium text-foreground">{contact.name}</div>
+                            {(contact.email || contact.phone) && <div className="text-xs text-muted-foreground">{contact.email || contact.phone}</div>}
+                          </div>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                </div>
+
                 <div>
                   <label className="text-sm font-medium text-foreground mb-2 block">
                     Outreach Agenda <span className="text-destructive">*</span>
@@ -505,8 +721,8 @@ export default function Settings() {
                     <label className="text-sm font-medium text-foreground mb-2 block">First Name</label>
                     <input
                       type="text"
-                      value={profileForm.firstName}
-                      onChange={(e) => setProfileForm({ ...profileForm, firstName: e.target.value })}
+                      value={profileForm.first_name || ''}
+                      onChange={(e) => setProfileForm({ ...profileForm, first_name: e.target.value })}
                       className="w-full h-11 px-4 rounded-xl bg-muted/50 border border-border text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20"
                     />
                   </div>
@@ -514,8 +730,8 @@ export default function Settings() {
                     <label className="text-sm font-medium text-foreground mb-2 block">Last Name</label>
                     <input
                       type="text"
-                      value={profileForm.lastName}
-                      onChange={(e) => setProfileForm({ ...profileForm, lastName: e.target.value })}
+                      value={profileForm.last_name || ''}
+                      onChange={(e) => setProfileForm({ ...profileForm, last_name: e.target.value })}
                       className="w-full h-11 px-4 rounded-xl bg-muted/50 border border-border text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20"
                     />
                   </div>
@@ -554,8 +770,8 @@ export default function Settings() {
                   </label>
                   <input
                     type="url"
-                    value={profileForm.linkedinUrl}
-                    onChange={(e) => setProfileForm({ ...profileForm, linkedinUrl: e.target.value })}
+                    value={profileForm.linkedin_url || ''}
+                    onChange={(e) => setProfileForm({ ...profileForm, linkedin_url: e.target.value })}
                     placeholder="linkedin.com/in/yourprofile"
                     className="w-full h-11 px-4 rounded-xl bg-muted/50 border border-border text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/20"
                   />
@@ -564,8 +780,8 @@ export default function Settings() {
                 <div>
                   <label className="text-sm font-medium text-foreground mb-2 block">Personal Profile</label>
                   <textarea
-                    value={profileForm.personalProfile}
-                    onChange={(e) => setProfileForm({ ...profileForm, personalProfile: e.target.value })}
+                    value={profileForm.personal_profile || ''}
+                    onChange={(e) => setProfileForm({ ...profileForm, personal_profile: e.target.value })}
                     placeholder="Describe yourself, your interests, and what you do..."
                     rows={3}
                     className="w-full px-4 py-3 rounded-xl bg-muted/50 border border-border text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 resize-none"

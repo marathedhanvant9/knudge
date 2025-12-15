@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import { motion } from 'framer-motion';
 import { FeedItemCard } from '@/components/FeedItemCard';
-import { mockFeedItems } from '@/data/mockData';
 import { toast } from '@/hooks/use-toast';
+import { Inbox } from 'lucide-react';
+import { FeedItem } from '@/types';
 
 const tabs = [
   { id: 'all', label: 'All' },
@@ -13,7 +14,7 @@ const tabs = [
 
 export default function Feed() {
   const [activeTab, setActiveTab] = useState('all');
-  const [items, setItems] = useState(mockFeedItems);
+  const [items, setItems] = useState<FeedItem[]>([]);
 
   const filteredItems = activeTab === 'all' 
     ? items 
@@ -76,9 +77,15 @@ export default function Feed() {
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
-            className="text-center py-12"
+              className="flex flex-col items-center justify-center py-16 text-center"
           >
-            <p className="text-muted-foreground">No feed items to display</p>
+              <div className="h-16 w-16 rounded-full bg-muted flex items-center justify-center mb-4">
+                <Inbox className="h-8 w-8 text-muted-foreground" />
+              </div>
+              <h3 className="text-lg font-medium text-foreground mb-2">No Feed Items</h3>
+              <p className="text-muted-foreground text-sm max-w-xs">
+                Add monitoring targets to see content from YouTube, LinkedIn, and RSS feeds.
+              </p>
           </motion.div>
         )}
       </main>
